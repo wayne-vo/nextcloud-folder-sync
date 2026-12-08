@@ -87,7 +87,7 @@ The app uses its own empty rclone config and passes the connection through envir
 Requires macOS 13+ with the Xcode command line tools.
 
 ```bash
-git clone https://github.com/robinvonmises/nextcloud-folder-sync.git
+git clone https://github.com/wayne-vo/nextcloud-folder-sync.git
 cd nextcloud-folder-sync
 scripts/build.sh
 open dist/NextcloudFolderSync.dmg

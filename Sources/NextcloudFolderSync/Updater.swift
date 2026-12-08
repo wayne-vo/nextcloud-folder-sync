@@ -11,7 +11,7 @@ import AppKit
 final class Updater: ObservableObject {
     static let shared = Updater()
 
-    static let releaseAPI = URL(string: "https://api.github.com/repos/robinvonmises/nextcloud-folder-sync/releases/tags/latest")!
+    static let releaseAPI = URL(string: "https://api.github.com/repos/wayne-vo/nextcloud-folder-sync/releases/tags/latest")!
 
     struct Release: Equatable {
         let build: Int
