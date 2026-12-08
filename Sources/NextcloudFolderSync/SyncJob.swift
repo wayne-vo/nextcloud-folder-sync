@@ -13,6 +13,11 @@ enum SyncResult {
     /// running it while files are being moved would bring moved or deleted
     /// files back. Try again later.
     case waitForQuiet(String)
+    /// bisync lost its state and can only continue with a full merge
+    /// (--resync). A merge copies both sides onto each other, so files deleted
+    /// or moved on one side since the last good run come back. Never done
+    /// automatically, the user has to confirm it.
+    case needsMerge
     /// macOS refused access ("operation not permitted"). `path` is the item
     /// rclone could not read or write, relative to the pair root ("" = the
     /// folder itself, nil = unknown).
@@ -32,10 +37,12 @@ struct SyncJob {
     var onProgress: ((SyncProgress) -> Void)? = nil
     /// Files that were uploaded, downloaded or deleted in this run.
     var onActivity: (([Activity]) -> Void)? = nil
-    /// The app may run an automatic merge (--resync) if bisync asks for one.
-    /// False while files in the folder are still changing, or when the last
-    /// automatic merge was only a short while ago (stops endless loops).
+    /// The app may merge an empty prior listing automatically (nothing to bring
+    /// back). False while files in the folder are still changing, or when the
+    /// last merge was only a short while ago (stops endless loops).
     var allowAutoResync = true
+    /// The user confirmed a full merge (--resync) after bisync lost its state.
+    var allowMerge = false
     /// Called when this run did a full merge (--resync).
     var onResync: (() -> Void)? = nil
 
@@ -107,7 +114,14 @@ struct SyncJob {
         // deleted meanwhile come back. So only while the folder is quiet, and
         // not over and over again (AppState decides via allowAutoResync).
         if code != 0, pair.initialized, Self.needsResync(out) {
-            guard allowAutoResync else {
+            let onlyEmptyPrior = out.lowercased().contains("empty prior")
+                && !(out.contains("Must run --resync") || out.contains("cannot find prior")
+                     || out.contains("run --resync to recover") || out.contains("out of sync"))
+            if !onlyEmptyPrior && !allowMerge {
+                logFile.append("--- bisync lost its state: waiting for the user to confirm a merge (--resync) ---\n")
+                return .needsMerge
+            }
+            guard allowAutoResync || allowMerge else {
                 logFile.append("--- automatic resync postponed (folder still changing or merged recently) ---\n")
                 return .waitForQuiet(L("Waiting until the folder is quiet, then merging both sides"))
             }

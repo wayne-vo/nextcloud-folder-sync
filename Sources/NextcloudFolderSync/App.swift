@@ -310,6 +310,13 @@ private struct PanelPairRow: View {
                     .font(.caption)
                     .foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
+                if state.needsMerge.contains(pair.id) {
+                    HStack(spacing: 6) {
+                        Button("Merge both sides") { state.requestSync(pair.id, merge: true) }
+                        Button("Show log") { NSWorkspace.shared.open(SyncLog.dir) }
+                    }
+                    .controlSize(.small)
+                }
                 if let item = state.blocked[pair.id] {
                     HStack(spacing: 6) {
                         if item.canExclude {

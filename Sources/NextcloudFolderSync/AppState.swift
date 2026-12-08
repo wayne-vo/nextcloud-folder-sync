@@ -105,6 +105,9 @@ final class AppState: ObservableObject {
     @Published private(set) var blocked: [UUID: BlockedItem] = [:]
     /// Pairs where one side was emptied; value true = the local folder is empty.
     @Published private(set) var emptySide: [UUID: Bool] = [:]
+    /// Pairs where bisync lost its state and a merge needs the user's OK.
+    @Published private(set) var needsMerge: Set<UUID> = []
+    private var mergeNext: Set<UUID> = []
     /// Live transfer statistics of running syncs.
     @Published private(set) var progress: [UUID: SyncProgress] = [:]
     private var applyEmptyNext: Set<UUID> = []
@@ -402,7 +405,7 @@ final class AppState: ObservableObject {
         for pair in pairs { requestSync(pair.id, silent: silent) }
     }
 
-    func requestSync(_ id: UUID, force: Bool = false, applyEmpty: Bool = false, silent: Bool = false) {
+    func requestSync(_ id: UUID, force: Bool = false, applyEmpty: Bool = false, merge: Bool = false, silent: Bool = false) {
         guard isConfigured, let base = davBase, let pw = password,
               let pair = pairs.first(where: { $0.id == id }) else { return }
         if isPaused(id) { return }
@@ -421,6 +424,9 @@ final class AppState: ObservableObject {
         }
         if force { forceNext.insert(id) }
         if applyEmpty { applyEmptyNext.insert(id) }
+        if merge { mergeNext.insert(id) }
+        // Waiting for the user's OK to merge: background triggers change nothing.
+        if needsMerge.contains(id), !mergeNext.contains(id) { return }
         if running.contains(id) {
             pending.insert(id)
             return
@@ -440,6 +446,7 @@ final class AppState: ObservableObject {
         job.applyEmpty = applyEmptyNext.remove(id) != nil || autoApplyDeletions
         let sinceResync = lastResync[id].map { Date().timeIntervalSince($0) } ?? .infinity
         job.allowAutoResync = quiet >= quietBeforeResync && sinceResync >= resyncInterval
+        job.allowMerge = mergeNext.remove(id) != nil
         job.onResync = {
             Task { @MainActor [weak self] in self?.lastResync[id] = Date() }
         }
@@ -478,6 +485,7 @@ final class AppState: ObservableObject {
             // A silent check that found everything fine leaves the display untouched.
             if case .ok = status[id] ?? .idle, wasSilent {} else { status[id] = .ok(Date()) }
             needsForce.remove(id)
+            needsMerge.remove(id)
             emptySide[id] = nil
             blocked[id] = nil
             refreshEtag(id)
@@ -497,6 +505,9 @@ final class AppState: ObservableObject {
         case .retryLater(let message):
             status[id] = .error(message)
             scheduleSync(id, delay: 60)
+        case .needsMerge:
+            needsMerge.insert(id)
+            status[id] = .error(L("Sync state lost. Merge both sides? Files deleted or moved since the last sync may come back."))
         case .waitForQuiet(let message):
             status[id] = .error(message)
             let sinceResync = lastResync[id].map { Date().timeIntervalSince($0) } ?? .infinity

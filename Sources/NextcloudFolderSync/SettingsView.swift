@@ -207,6 +207,10 @@ private struct PairRow: View {
                     }
                     .controlSize(.small)
                 }
+                if state.needsMerge.contains(pair.id) {
+                    Button("Merge both sides") { state.requestSync(pair.id, merge: true) }
+                        .controlSize(.small)
+                }
                 if state.needsForce.contains(pair.id) {
                     Button("Apply deletions anyway") { state.requestSync(pair.id, force: true) }
                         .controlSize(.small)

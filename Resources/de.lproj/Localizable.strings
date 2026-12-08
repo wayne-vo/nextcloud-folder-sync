@@ -133,3 +133,5 @@
 "Exclude from sync" = "Vom Sync ausschließen";
 "Show log" = "Protokoll anzeigen";
 "Waiting until the folder is quiet, then merging both sides" = "Warte, bis sich im Ordner nichts mehr ändert, dann werden beide Seiten zusammengeführt";
+"Sync state lost. Merge both sides? Files deleted or moved since the last sync may come back." = "Abgleich-Stand verloren. Beide Seiten zusammenführen? Seit dem letzten Abgleich gelöschte oder verschobene Dateien können dabei zurückkommen.";
+"Merge both sides" = "Beide Seiten zusammenführen";
