@@ -135,6 +135,19 @@ final class AppState: ObservableObject {
     private var forceNext: Set<UUID> = []
     private var lastEtag: [UUID: String] = [:]
     private var debounce: [UUID: DispatchWorkItem] = [:]
+    /// Last local file change per pair (FSEvents).
+    private var lastLocalChange: [UUID: Date] = [:]
+    /// Last full merge (--resync) per pair.
+    private var lastResync: [UUID: Date] = [:]
+    /// Wait this long after the last local change before a normal run, so a
+    /// folder that is being reorganized is listed once, after the moves.
+    private let quietBeforeSync: TimeInterval = 10
+    /// A merge (--resync) copies both sides onto each other and would bring
+    /// back files that are moved or deleted during it: only start one when
+    /// nothing has changed locally for this long …
+    private let quietBeforeResync: TimeInterval = 60
+    /// … and at most once in this period per pair (no endless resync loops).
+    private let resyncInterval: TimeInterval = 3600
     private var watchedRoots: [UUID: String] = [:]
     private let watcher = FolderWatcher()
     private var pollTimer: Timer?
@@ -340,7 +353,11 @@ final class AppState: ObservableObject {
                 hit.insert(id)
             }
         }
-        for id in hit { scheduleSync(id, delay: 3) }
+        let now = Date()
+        for id in hit {
+            lastLocalChange[id] = now
+            scheduleSync(id, delay: quietBeforeSync)
+        }
     }
 
     private func scheduleSync(_ id: UUID, delay: Double) {
@@ -389,6 +406,13 @@ final class AppState: ObservableObject {
         guard isConfigured, let base = davBase, let pw = password,
               let pair = pairs.first(where: { $0.id == id }) else { return }
         if isPaused(id) { return }
+        // Let ongoing local changes (e.g. moving many folders) settle first.
+        let quiet = lastLocalChange[id].map { Date().timeIntervalSince($0) } ?? .infinity
+        let neededQuiet = pair.initialized ? quietBeforeSync : quietBeforeResync
+        if quiet < neededQuiet, !running.contains(id) {
+            scheduleSync(id, delay: neededQuiet - quiet + 1)
+            return
+        }
         // A visible request always wins over a silent background check.
         if silent {
             if !running.contains(id), !queued.contains(id) { silentIDs.insert(id) }
@@ -414,6 +438,11 @@ final class AppState: ObservableObject {
                           password: pw,
                           force: forceNext.remove(id) != nil || autoApplyDeletions)
         job.applyEmpty = applyEmptyNext.remove(id) != nil || autoApplyDeletions
+        let sinceResync = lastResync[id].map { Date().timeIntervalSince($0) } ?? .infinity
+        job.allowAutoResync = quiet >= quietBeforeResync && sinceResync >= resyncInterval
+        job.onResync = {
+            Task { @MainActor [weak self] in self?.lastResync[id] = Date() }
+        }
         job.onProgress = { snapshot in
             Task { @MainActor [weak self] in self?.updateProgress(id, snapshot) }
         }
@@ -468,6 +497,10 @@ final class AppState: ObservableObject {
         case .retryLater(let message):
             status[id] = .error(message)
             scheduleSync(id, delay: 60)
+        case .waitForQuiet(let message):
+            status[id] = .error(message)
+            let sinceResync = lastResync[id].map { Date().timeIntervalSince($0) } ?? .infinity
+            scheduleSync(id, delay: max(quietBeforeResync, resyncInterval - sinceResync) + 1)
         }
         if pending.remove(id) != nil {
             scheduleSync(id, delay: 1)

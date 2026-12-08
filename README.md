@@ -30,6 +30,8 @@ So there is no supported way to, say, keep your **Desktop** or a project folder 
 - ⚡️ **Near real-time**: local changes are uploaded a few seconds after they happen (FSEvents); server changes are picked up within about a minute through a lightweight ETag check
 - 🤝 **Conflict-safe**: the newer file wins, the other one is kept as `name.conflict1.ext`, so nothing is silently lost
 - 🛑 **Safety stop**: if an unusually large share of files would be deleted, the app pauses and asks first
+- 🚚 **Moves stay moves**: moved or renamed files are moved on the server too, instead of being uploaded again and deleted at the old place
+- 🧘 **Waits for quiet**: while you reorganize a folder, syncing waits until nothing has changed for a few seconds; a full merge only starts after a quiet minute and at most once an hour, so moved or deleted files don't come back
 - 🔑 Uses a revocable Nextcloud **app password**, stored in a file only your user can read (no keychain prompts after updates, see below)
 - 🚀 Starts at login and lives quietly in the **menu bar**
 - 📦 **Batteries included**: [rclone](https://rclone.org) is bundled, so there's no Homebrew and no Terminal

@@ -132,3 +132,4 @@
 "No access to an item in this folder – see the log for details." = "Kein Zugriff auf ein Objekt in diesem Ordner – Details im Protokoll.";
 "Exclude from sync" = "Vom Sync ausschließen";
 "Show log" = "Protokoll anzeigen";
+"Waiting until the folder is quiet, then merging both sides" = "Warte, bis sich im Ordner nichts mehr ändert, dann werden beide Seiten zusammengeführt";

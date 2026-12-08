@@ -8,6 +8,11 @@ enum SyncResult {
     /// One side was emptied completely. bisync refuses that as a safety measure,
     /// so the user has to confirm. `local` = the folder on this Mac is the empty one.
     case emptySide(local: Bool)
+    /// bisync needs a full merge (--resync), but the folder is not quiet yet or
+    /// was merged only recently. A merge copies both sides onto each other, so
+    /// running it while files are being moved would bring moved or deleted
+    /// files back. Try again later.
+    case waitForQuiet(String)
     /// macOS refused access ("operation not permitted"). `path` is the item
     /// rclone could not read or write, relative to the pair root ("" = the
     /// folder itself, nil = unknown).
@@ -27,6 +32,12 @@ struct SyncJob {
     var onProgress: ((SyncProgress) -> Void)? = nil
     /// Files that were uploaded, downloaded or deleted in this run.
     var onActivity: (([Activity]) -> Void)? = nil
+    /// The app may run an automatic merge (--resync) if bisync asks for one.
+    /// False while files in the folder are still changing, or when the last
+    /// automatic merge was only a short while ago (stops endless loops).
+    var allowAutoResync = true
+    /// Called when this run did a full merge (--resync).
+    var onResync: (() -> Void)? = nil
 
     static var rclonePath: String {
         Bundle.main.path(forResource: "rclone", ofType: nil) ?? "/opt/homebrew/bin/rclone"
@@ -50,9 +61,14 @@ struct SyncJob {
 
     func run() -> SyncResult {
         var log = ""
-        defer { onActivity?(Self.parseActivity(log, pair: pair)) }
+        let logFile = SyncLog.Writer(pair: pair)
+        defer {
+            logFile.close()
+            onActivity?(Self.parseActivity(log, pair: pair))
+        }
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: pair.localPath, isDirectory: &isDir), isDir.boolValue else {
+            logFile.append("Local folder not found: \(pair.localPath)\n")
             return .failure(L("Local folder not found"), needsForce: false)
         }
         guard let obscured = Self.obscure(password) else {
@@ -70,15 +86,16 @@ struct SyncJob {
         let remote = "nc:" + pair.remotePath
 
         if !pair.initialized {
-            let (code, out) = Self.rclone(["mkdir", remote], env: env)
+            // AppState only starts the first merge of a pair once the folder is quiet.
+            let (code, out) = Self.rclone(["mkdir", remote], env: env, log: logFile)
             log += out
-            if code != 0 {
-                SyncLog.write(log, pair: pair)
-                return failure(from: out)
-            }
+            if code != 0 { return failure(from: out) }
+            logFile.append("--- first run: merging both sides (--resync) ---\n")
+            onResync?()
         }
 
-        var (code, out) = Self.rclone(bisyncArgs(remote: remote, resync: !pair.initialized), env: env, onStats: onProgress)
+        var (code, out) = Self.rclone(bisyncArgs(remote: remote, resync: !pair.initialized), env: env,
+                                      onStats: onProgress, log: logFile)
         log += out
 
         // Merge both sides again (--resync never deletes anything) when
@@ -86,15 +103,20 @@ struct SyncJob {
         // - the previous listing was empty: bisync refuses to sync from an
         //   empty listing as a safety measure, which happens for every new,
         //   still empty folder. With nothing listed there is nothing to delete.
-        if code != 0, pair.initialized,
-           out.contains("Must run --resync") || out.contains("cannot find prior")
-            || out.contains("run --resync to recover") || out.contains("out of sync")
-            || out.lowercased().contains("empty prior") {
-            (code, out) = Self.rclone(bisyncArgs(remote: remote, resync: true), env: env, onStats: onProgress)
+        // A merge copies each side onto the other: files that were moved or
+        // deleted meanwhile come back. So only while the folder is quiet, and
+        // not over and over again (AppState decides via allowAutoResync).
+        if code != 0, pair.initialized, Self.needsResync(out) {
+            guard allowAutoResync else {
+                logFile.append("--- automatic resync postponed (folder still changing or merged recently) ---\n")
+                return .waitForQuiet(L("Waiting until the folder is quiet, then merging both sides"))
+            }
+            logFile.append("\n--- automatic resync ---\n")
+            onResync?()
+            (code, out) = Self.rclone(bisyncArgs(remote: remote, resync: true), env: env,
+                                      onStats: onProgress, log: logFile)
             log += "\n--- automatic resync ---\n" + out
         }
-
-        SyncLog.write(log, pair: pair)
 
         if code == 0 { return .success }
 
@@ -106,15 +128,21 @@ struct SyncJob {
             if localEmpty {
                 // Make Nextcloud match the empty local folder (excluded items stay).
                 // Deleted files remain in the Nextcloud trash bin.
-                let (c, o) = Self.rclone(["sync", pair.localPath, remote, "--color", "NEVER", "-v", "--use-json-log", "--stats", "1s"] + filterArgs(), env: env, onStats: onProgress)
+                logFile.append("\n--- empty Nextcloud folder (confirmed) ---\n")
+                let (c, o) = Self.rclone(["sync", pair.localPath, remote, "--color", "NEVER", "-v", "--use-json-log", "--stats", "1s"] + filterArgs(),
+                                         env: env, onStats: onProgress, log: logFile)
                 log += "\n--- empty Nextcloud folder (confirmed) ---\n" + o
-                if c != 0 { SyncLog.write(log, pair: pair); return failure(from: o) }
+                if c != 0 { return failure(from: o) }
             } else {
-                log += "\n--- move local files to Trash (confirmed) ---\n" + trashLocalContents()
+                let report = trashLocalContents()
+                logFile.append("\n--- move local files to Trash (confirmed) ---\n" + report)
+                log += "\n--- move local files to Trash (confirmed) ---\n" + report
             }
-            (code, out) = Self.rclone(bisyncArgs(remote: remote, resync: true), env: env, onStats: onProgress)
+            logFile.append("\n--- resync ---\n")
+            onResync?()
+            (code, out) = Self.rclone(bisyncArgs(remote: remote, resync: true), env: env,
+                                      onStats: onProgress, log: logFile)
             log += "\n--- resync ---\n" + out
-            SyncLog.write(log, pair: pair)
             return code == 0 ? .success : failure(from: out)
         }
 
@@ -122,6 +150,13 @@ struct SyncJob {
             return .failure(L("Safety stop: unusually many deletions"), needsForce: true)
         }
         return failure(from: out)
+    }
+
+    /// bisync output that asks for a full merge (--resync).
+    static func needsResync(_ out: String) -> Bool {
+        out.contains("Must run --resync") || out.contains("cannot find prior")
+            || out.contains("run --resync to recover") || out.contains("out of sync")
+            || out.lowercased().contains("empty prior")
     }
 
     func failure(from output: String) -> SyncResult {
@@ -202,7 +237,15 @@ struct SyncJob {
             "--use-json-log", "--stats", "1s",
         ]
         args += filterArgs()
-        if resync { args += ["--resync", "--resync-mode", "newer"] }
+        if resync {
+            args += ["--resync", "--resync-mode", "newer"]
+        } else {
+            // Moved or renamed files become one server-side move instead of
+            // an upload plus a delete for every single file. Matched by size,
+            // modification time and file name (hashes are not listed, see
+            // --ignore-listing-checksum). Not available during --resync.
+            args += ["--track-renames", "--track-renames-strategy", "modtime,leaf"]
+        }
         if force { args.append("--force") }
         return args
     }
@@ -296,7 +339,8 @@ struct SyncJob {
     }
 
     static func rclone(_ args: [String], env: [String: String], stdin: String? = nil,
-                       onStats: ((SyncProgress) -> Void)? = nil) -> (Int32, String) {
+                       onStats: ((SyncProgress) -> Void)? = nil,
+                       log: SyncLog.Writer? = nil) -> (Int32, String) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: rclonePath)
         process.arguments = args
@@ -327,12 +371,19 @@ struct SyncJob {
             while let newline = buffer.firstIndex(of: 0x0A) {
                 let line = String(decoding: buffer[buffer.startIndex..<newline], as: UTF8.self)
                 buffer.removeSubrange(buffer.startIndex...newline)
-                text += render(line, onStats: onStats)
+                let rendered = render(line, onStats: onStats)
+                text += rendered
+                log?.append(rendered)
             }
         }
-        if !buffer.isEmpty { text += render(String(decoding: buffer, as: UTF8.self), onStats: onStats) }
+        if !buffer.isEmpty {
+            let rendered = render(String(decoding: buffer, as: UTF8.self), onStats: onStats)
+            text += rendered
+            log?.append(rendered)
+        }
         process.waitUntilExit()
         RunningProcesses.remove(process)
+        log?.append("(rclone exit code \(process.terminationStatus))\n")
         return (process.terminationStatus, text)
     }
 
@@ -402,19 +453,48 @@ enum SyncLog {
         return url
     }
 
-    static func write(_ text: String, pair: SyncPair) {
-        let url = dir.appendingPathComponent("\(pair.displayName)-\(pair.id.uuidString.prefix(6)).log")
-        if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
-           let size = attrs[.size] as? Int, size > 2_000_000 {
-            try? FileManager.default.removeItem(at: url)
+    /// Keep at most this much per file; older lines move to "<name>.old.log".
+    static let maxSize = 5_000_000
+
+    static func url(for pair: SyncPair) -> URL {
+        dir.appendingPathComponent("\(pair.displayName)-\(pair.id.uuidString.prefix(6)).log")
+    }
+
+    /// Writes one run to the pair's log while it happens, so long, interrupted
+    /// or still running runs are visible too. A full log is not deleted but
+    /// rotated to "<name>.old.log" (the previous .old.log is replaced).
+    final class Writer {
+        private var handle: FileHandle?
+        private let lock = NSLock()
+
+        init(pair: SyncPair) {
+            let url = SyncLog.url(for: pair)
+            let fm = FileManager.default
+            if let attrs = try? fm.attributesOfItem(atPath: url.path),
+               let size = attrs[.size] as? Int, size > SyncLog.maxSize {
+                let old = url.deletingPathExtension().appendingPathExtension("old.log")
+                try? fm.removeItem(at: old)
+                try? fm.moveItem(at: url, to: old)
+            }
+            if !fm.fileExists(atPath: url.path) {
+                fm.createFile(atPath: url.path, contents: nil)
+            }
+            handle = try? FileHandle(forWritingTo: url)
+            handle?.seekToEndOfFile()
+            append("\n=== \(Date()) start ===\n")
         }
-        let entry = "\n=== \(Date()) ===\n" + text
-        if let handle = try? FileHandle(forWritingTo: url) {
-            handle.seekToEndOfFile()
-            handle.write(Data(entry.utf8))
-            try? handle.close()
-        } else {
-            try? entry.write(to: url, atomically: true, encoding: .utf8)
+
+        func append(_ text: String) {
+            guard !text.isEmpty else { return }
+            lock.lock(); defer { lock.unlock() }
+            handle?.write(Data(text.utf8))
+        }
+
+        func close() {
+            append("=== \(Date()) end ===\n")
+            lock.lock(); defer { lock.unlock() }
+            try? handle?.close()
+            handle = nil
         }
     }
 }
