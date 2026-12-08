@@ -107,7 +107,7 @@ final class AppState: ObservableObject {
     @Published private(set) var emptySide: [UUID: Bool] = [:]
     /// Pairs where bisync lost its state and a merge needs the user's OK.
     @Published private(set) var needsMerge: Set<UUID> = []
-    private var mergeNext: Set<UUID> = []
+    private var recoveryNext: [UUID: Recovery] = [:]
     /// Live transfer statistics of running syncs.
     @Published private(set) var progress: [UUID: SyncProgress] = [:]
     private var applyEmptyNext: Set<UUID> = []
@@ -405,7 +405,7 @@ final class AppState: ObservableObject {
         for pair in pairs { requestSync(pair.id, silent: silent) }
     }
 
-    func requestSync(_ id: UUID, force: Bool = false, applyEmpty: Bool = false, merge: Bool = false, silent: Bool = false) {
+    func requestSync(_ id: UUID, force: Bool = false, applyEmpty: Bool = false, recovery: Recovery? = nil, silent: Bool = false) {
         guard isConfigured, let base = davBase, let pw = password,
               let pair = pairs.first(where: { $0.id == id }) else { return }
         if isPaused(id) { return }
@@ -424,9 +424,9 @@ final class AppState: ObservableObject {
         }
         if force { forceNext.insert(id) }
         if applyEmpty { applyEmptyNext.insert(id) }
-        if merge { mergeNext.insert(id) }
-        // Waiting for the user's OK to merge: background triggers change nothing.
-        if needsMerge.contains(id), !mergeNext.contains(id) { return }
+        if let recovery { recoveryNext[id] = recovery }
+        // Waiting for the user's choice: background triggers change nothing.
+        if needsMerge.contains(id), recoveryNext[id] == nil { return }
         if running.contains(id) {
             pending.insert(id)
             return
@@ -446,7 +446,7 @@ final class AppState: ObservableObject {
         job.applyEmpty = applyEmptyNext.remove(id) != nil || autoApplyDeletions
         let sinceResync = lastResync[id].map { Date().timeIntervalSince($0) } ?? .infinity
         job.allowAutoResync = quiet >= quietBeforeResync && sinceResync >= resyncInterval
-        job.allowMerge = mergeNext.remove(id) != nil
+        job.recovery = recoveryNext.removeValue(forKey: id)
         job.onResync = {
             Task { @MainActor [weak self] in self?.lastResync[id] = Date() }
         }
@@ -507,7 +507,7 @@ final class AppState: ObservableObject {
             scheduleSync(id, delay: 60)
         case .needsMerge:
             needsMerge.insert(id)
-            status[id] = .error(L("Sync state lost. Merge both sides? Files deleted or moved since the last sync may come back."))
+            status[id] = .error(L("Sync state lost. Which side is up to date?"))
         case .waitForQuiet(let message):
             status[id] = .error(message)
             let sinceResync = lastResync[id].map { Date().timeIntervalSince($0) } ?? .infinity

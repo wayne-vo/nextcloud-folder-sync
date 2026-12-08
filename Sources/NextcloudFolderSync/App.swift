@@ -311,11 +311,7 @@ private struct PanelPairRow: View {
                     .foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
                 if state.needsMerge.contains(pair.id) {
-                    HStack(spacing: 6) {
-                        Button("Merge both sides") { state.requestSync(pair.id, merge: true) }
-                        Button("Show log") { NSWorkspace.shared.open(SyncLog.dir) }
-                    }
-                    .controlSize(.small)
+                    RecoveryButtons(pair: pair)
                 }
                 if let item = state.blocked[pair.id] {
                     HStack(spacing: 6) {
@@ -347,5 +343,48 @@ private struct PanelPairRow: View {
         guard let p = state.progress[pair.id], p.isTransferring,
               case .syncing = state.status[pair.id] ?? .idle else { return nil }
         return p
+    }
+}
+
+/// Choices after bisync lost its state, each confirmed in a dialog.
+struct RecoveryButtons: View {
+    let pair: SyncPair
+    var showLog = true
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Button("Take over Nextcloud") { confirmRecovery(pair, .keepNextcloud) }
+            Button("Take over this Mac") { confirmRecovery(pair, .keepMac) }
+            HStack(spacing: 6) {
+                Button("Merge both sides") { confirmRecovery(pair, .merge) }
+                if showLog {
+                    Button("Show log") { NSWorkspace.shared.open(SyncLog.dir) }
+                }
+            }
+        }
+        .controlSize(.small)
+    }
+}
+
+@MainActor
+func confirmRecovery(_ pair: SyncPair, _ recovery: Recovery) {
+    let alert = NSAlert()
+    let name = pair.displayName
+    switch recovery {
+    case .keepNextcloud:
+        alert.messageText = String(format: L("Make “%@” on this Mac match Nextcloud?"), name)
+        alert.informativeText = L("Use this if you last worked in Nextcloud (web, Finder “Locations”). Files on this Mac that are not in Nextcloud, or differ from it, are moved to the macOS Trash.")
+    case .keepMac:
+        alert.messageText = String(format: L("Make “%@” in Nextcloud match this Mac?"), name)
+        alert.informativeText = L("Use this if you last worked in the folder on this Mac. Files in Nextcloud that are not on this Mac are moved to the Nextcloud trash bin, changed files stay in the version history.")
+    case .merge:
+        alert.messageText = String(format: L("Merge both sides of “%@”?"), name)
+        alert.informativeText = L("Nothing is deleted: each side gets everything the other one has. Files deleted or moved since the last sync come back.")
+    }
+    alert.addButton(withTitle: L("Continue"))
+    alert.addButton(withTitle: L("Cancel"))
+    NSApp.activate(ignoringOtherApps: true)
+    if alert.runModal() == .alertFirstButtonReturn {
+        AppState.shared.requestSync(pair.id, recovery: recovery)
     }
 }

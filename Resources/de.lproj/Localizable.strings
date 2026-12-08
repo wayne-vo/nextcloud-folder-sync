@@ -135,3 +135,13 @@
 "Waiting until the folder is quiet, then merging both sides" = "Warte, bis sich im Ordner nichts mehr ändert, dann werden beide Seiten zusammengeführt";
 "Sync state lost. Merge both sides? Files deleted or moved since the last sync may come back." = "Abgleich-Stand verloren. Beide Seiten zusammenführen? Seit dem letzten Abgleich gelöschte oder verschobene Dateien können dabei zurückkommen.";
 "Merge both sides" = "Beide Seiten zusammenführen";
+"Sync state lost. Which side is up to date?" = "Abgleich-Stand verloren. Welche Seite ist aktuell?";
+"Take over Nextcloud" = "Nextcloud-Stand übernehmen";
+"Take over this Mac" = "Mac-Stand übernehmen";
+"Continue" = "Fortfahren";
+"Make “%@” on this Mac match Nextcloud?" = "„%@“ auf diesem Mac an Nextcloud angleichen?";
+"Use this if you last worked in Nextcloud (web, Finder “Locations”). Files on this Mac that are not in Nextcloud, or differ from it, are moved to the macOS Trash." = "Wähle das, wenn zuletzt in Nextcloud gearbeitet wurde (Web oder Finder → Orte). Dateien auf diesem Mac, die es in Nextcloud nicht gibt oder die dort anders sind, kommen in den macOS-Papierkorb.";
+"Make “%@” in Nextcloud match this Mac?" = "„%@“ in Nextcloud an diesen Mac angleichen?";
+"Use this if you last worked in the folder on this Mac. Files in Nextcloud that are not on this Mac are moved to the Nextcloud trash bin, changed files stay in the version history." = "Wähle das, wenn zuletzt im Ordner auf diesem Mac gearbeitet wurde. Dateien in Nextcloud, die es auf diesem Mac nicht gibt, kommen in den Nextcloud-Papierkorb, geänderte Dateien bleiben in den Versionen.";
+"Merge both sides of “%@”?" = "Beide Seiten von „%@“ zusammenführen?";
+"Nothing is deleted: each side gets everything the other one has. Files deleted or moved since the last sync come back." = "Es wird nichts gelöscht: Jede Seite bekommt alles, was die andere hat. Seit dem letzten Abgleich gelöschte oder verschobene Dateien kommen zurück.";

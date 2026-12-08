@@ -24,6 +24,18 @@ enum SyncResult {
     case noAccess(path: String?, reason: String)
 }
 
+/// How to continue after bisync lost its state (chosen by the user).
+enum Recovery: Equatable {
+    /// Copy each side onto the other (--resync). Deleted or moved files come back.
+    case merge
+    /// Make this Mac match Nextcloud. Local items that are replaced or removed
+    /// go to the macOS Trash.
+    case keepNextcloud
+    /// Make Nextcloud match this Mac. Removed items go to the Nextcloud trash
+    /// bin, replaced files stay in Nextcloud's version history.
+    case keepMac
+}
+
 /// One run of `rclone bisync` for one folder pair. Runs off the main thread.
 struct SyncJob {
     let pair: SyncPair
@@ -41,8 +53,8 @@ struct SyncJob {
     /// back). False while files in the folder are still changing, or when the
     /// last merge was only a short while ago (stops endless loops).
     var allowAutoResync = true
-    /// The user confirmed a full merge (--resync) after bisync lost its state.
-    var allowMerge = false
+    /// What the user chose after bisync lost its state (nil = ask).
+    var recovery: Recovery? = nil
     /// Called when this run did a full merge (--resync).
     var onResync: (() -> Void)? = nil
 
@@ -117,11 +129,18 @@ struct SyncJob {
             let onlyEmptyPrior = out.lowercased().contains("empty prior")
                 && !(out.contains("Must run --resync") || out.contains("cannot find prior")
                      || out.contains("run --resync to recover") || out.contains("out of sync"))
-            if !onlyEmptyPrior && !allowMerge {
-                logFile.append("--- bisync lost its state: waiting for the user to confirm a merge (--resync) ---\n")
-                return .needsMerge
+            if !onlyEmptyPrior {
+                switch recovery {
+                case nil:
+                    logFile.append("--- bisync lost its state: waiting for the user to choose which side is right ---\n")
+                    return .needsMerge
+                case .keepNextcloud?, .keepMac?:
+                    return takeOver(recovery!, remote: remote, env: env, logFile: logFile, log: &log)
+                case .merge?:
+                    break
+                }
             }
-            guard allowAutoResync || allowMerge else {
+            guard allowAutoResync || recovery == .merge else {
                 logFile.append("--- automatic resync postponed (folder still changing or merged recently) ---\n")
                 return .waitForQuiet(L("Waiting until the folder is quiet, then merging both sides"))
             }
@@ -164,6 +183,47 @@ struct SyncJob {
             return .failure(L("Safety stop: unusually many deletions"), needsForce: true)
         }
         return failure(from: out)
+    }
+
+    /// Makes one side an exact copy of the other (`rclone sync`), then starts
+    /// bisync afresh (--resync, nothing differs any more). Nothing is lost for
+    /// good: replaced local items go to the macOS Trash, Nextcloud keeps a
+    /// trash bin and versions.
+    private func takeOver(_ side: Recovery, remote: String, env: [String: String],
+                          logFile: SyncLog.Writer, log: inout String) -> SyncResult {
+        let common = ["--color", "NEVER", "-v", "--use-json-log", "--stats", "1s",
+                      "--create-empty-src-dirs", "--checkers", "8", "--transfers", "6"] + filterArgs()
+        var backup: URL?
+        let args: [String]
+        if side == .keepNextcloud {
+            let stamp = DateFormatter.localizedString(from: Date(), dateStyle: .short, timeStyle: .medium)
+                .replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: ".")
+            let dir = Self.supportDir.appendingPathComponent("Replaced", isDirectory: true)
+                .appendingPathComponent("\(pair.displayName) \(stamp)", isDirectory: true)
+            backup = dir
+            args = ["sync", remote, pair.localPath, "--backup-dir", dir.path] + common
+            logFile.append("\n--- take over Nextcloud (replaced local items → macOS Trash) ---\n")
+        } else {
+            args = ["sync", pair.localPath, remote] + common
+            logFile.append("\n--- take over this Mac (removed items → Nextcloud trash bin) ---\n")
+        }
+        let (code, out) = Self.rclone(args, env: env, onStats: onProgress, log: logFile)
+        log += out
+        if let dir = backup, FileManager.default.fileExists(atPath: dir.path) {
+            do {
+                try FileManager.default.trashItem(at: dir, resultingItemURL: nil)
+                logFile.append("Replaced local items are in the Trash: \(dir.lastPathComponent)\n")
+            } catch {
+                logFile.append("Could not move \(dir.path) to the Trash (\(error.localizedDescription)), the items stay there\n")
+            }
+        }
+        if code != 0 { return failure(from: out) }
+        logFile.append("\n--- resync ---\n")
+        onResync?()
+        let (c2, o2) = Self.rclone(bisyncArgs(remote: remote, resync: true), env: env,
+                                   onStats: onProgress, log: logFile)
+        log += o2
+        return c2 == 0 ? .success : failure(from: o2)
     }
 
     /// bisync output that asks for a full merge (--resync).
