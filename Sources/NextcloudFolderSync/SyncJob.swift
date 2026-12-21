@@ -151,7 +151,17 @@ struct SyncJob {
             log += "\n--- automatic resync ---\n" + out
         }
 
-        if code == 0 { return .success }
+        if code == 0 {
+            // A folder deleted on Nextcloud stays here if a .DS_Store is left in
+            // it, and the next run would upload it again.
+            let report = LeftoverFolders.cleanUp(log: out, root: pair.localPath) {
+                try FileManager.default.trashItem(at: $0, resultingItemURL: nil)
+            }
+            if !report.isEmpty {
+                logFile.append("\n--- deleted on Nextcloud, only macOS files left ---\n" + report)
+            }
+            return .success
+        }
 
         let lower = out.lowercased()
         let localEmpty = lower.contains("empty current path1 listing")

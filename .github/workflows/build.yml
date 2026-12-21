@@ -25,6 +25,9 @@ jobs:
           SIGNING_P12: ${{ secrets.MACOS_SIGNING_P12 }}
         run: bash scripts/build.sh ${{ github.run_number }}
 
+      - name: Test that deleted folders stay deleted
+        run: bash scripts/test_leftovers.sh
+
       - uses: actions/upload-artifact@v4
         with:
           name: NextcloudFolderSync
